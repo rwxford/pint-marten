@@ -22,7 +22,7 @@
 	<nav aria-label="Main">
 		<a class="brand" href={resolve('/')}>
 			<img src="/icons/icon.svg" alt="" width="28" height="28" />
-			Pint Marten
+			<span class="brand-name">Pint Marten</span>
 		</a>
 		<ul>
 			{#each links as link (link.path)}
@@ -89,5 +89,26 @@
 	ul a[aria-current='page'] {
 		color: var(--color-text);
 		background: var(--color-bg);
+	}
+
+	/* Phones narrower than the full bar: keep the icon, hide the name visually (screen readers
+	   still announce it), and tighten the links so nothing scrolls sideways down to 320 px. */
+	@media (max-width: 26rem) {
+		nav {
+			gap: 0.5rem;
+		}
+
+		.brand-name {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+			white-space: nowrap;
+		}
+
+		ul a {
+			padding: 0.5rem;
+		}
 	}
 </style>
