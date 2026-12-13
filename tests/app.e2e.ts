@@ -73,3 +73,17 @@ test('works offline after the first visit', async ({ page, context }) => {
 	await expect(page.getByRole('heading', { level: 1, name: 'Pint Marten' })).toBeVisible();
 	await context.setOffline(false);
 });
+
+test.describe('on a small phone', () => {
+	test.use({ viewport: { width: 320, height: 640 } });
+
+	test('no page scrolls sideways', async ({ page }) => {
+		for (const path of ['/', '/map', '/log', '/import', '/review']) {
+			await page.goto(path);
+			const width = await page.evaluate(() => document.documentElement.scrollWidth);
+			expect(width, path).toBeLessThanOrEqual(320);
+		}
+		// The brand link keeps its name for screen readers when only the icon shows.
+		await expect(page.getByRole('link', { name: 'Pint Marten' })).toBeVisible();
+	});
+});
