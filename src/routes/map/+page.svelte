@@ -2,6 +2,7 @@
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 	import type { GeoJSONSource, Map as MapLibreMap } from 'maplibre-gl';
+	import { resolve } from '$app/paths';
 	import { onDestroy, onMount } from 'svelte';
 	import LogDrink from '#lib/components/LogDrink.svelte';
 	import { getDb } from '#lib/data/db.ts';
@@ -31,6 +32,26 @@
 	import { distanceMeters, visitedOsmIds, type KnownVenue } from '#lib/venues/match.ts';
 	import { fetchOverpass, OverpassError } from '#lib/venues/osm.ts';
 	import { VENUE_KIND_LABELS, type Bbox, type OsmVenue } from '#lib/venues/types.ts';
+	import {
+		DEFAULT_TRAVEL_PREFS,
+		getRoutingKey,
+		getTravelPrefs,
+		setTravelPrefs,
+		type TravelPrefs
+	} from '#lib/travel/settings.ts';
+	import { estimateMinutes } from '#lib/travel/estimate.ts';
+	import { inArea } from '#lib/travel/geometry.ts';
+	import { travelArea, travelTimes } from '#lib/travel/travel.ts';
+	import {
+		MAX_MINUTES,
+		MIN_MINUTES,
+		MINUTES_STEP,
+		MODE_LABELS,
+		TRAVEL_MODES,
+		type AreaGeometry,
+		type TravelMode,
+		type TravelTime
+	} from '#lib/travel/types.ts';
 
 	const VIEW_KEY = 'pint-marten:map-view';
 	const LIST_LIMIT = 50;
@@ -76,6 +97,28 @@
 	// Where distances are measured from: your location after "Near me", otherwise the center of
 	// the last search. Selecting a venue moves the map but not this point.
 	let origin = $state<{ lng: number; lat: number; you: boolean } | null>(null);
+	// Walk or drive, and the time limit for each (spec §4.3); saved on the device.
+	let prefs = $state<TravelPrefs>(structuredClone(DEFAULT_TRAVEL_PREFS));
+	let routingKey = $state<string | null>(null);
+	// Travel times from the current origin. Venues missing from `times` are out of reach.
+	let travel = $state<{
+		mode: TravelMode;
+		minutes: number;
+		area: AreaGeometry | null;
+		times: Map<string, TravelTime>;
+		/** Venues the search looked at; others (added or panned to later) are estimated here. */
+		checked: Set<string>;
+		origin: { lng: number; lat: number };
+		notice: string | null;
+	} | null>(null);
+	// Bumped by every travel search, so a slower one that began earlier can't overwrite a newer one.
+	let travelRun = 0;
+	// The saved key and preferences; searches wait for them so a fast "Near me" uses them.
+	let settingsLoaded: Promise<unknown> = Promise.resolve();
+	/** What the reachable-area layer shows, for tests: 'routed', 'estimated' or none. */
+	let reachShown = $state<string | null>(null);
+
+	const minutes = $derived(prefs.minutes[prefs.mode]);
 
 	const venues = $derived([...osmVenues, ...customs.map(asVenue)]);
 	const visited = $derived(
@@ -88,12 +131,41 @@
 		const from = origin ?? (view ? { lng: view.center[0], lat: view.center[1] } : null);
 		if (!from) return [];
 		const { lng, lat } = from;
-		return venues
+		const rows = venues
 			.filter((v) => !onlyNew || !visited.has(v.osmId))
-			.map((v) => ({ v, d: distanceMeters(lat, lng, v.lat, v.lng) }))
-			.sort((a, b) => a.d - b.d)
-			.slice(0, LIST_LIMIT);
+			.map((v) => ({ v, d: distanceMeters(lat, lng, v.lat, v.lng), t: timeFor(v) }))
+			.filter((row) => !travel || row.t);
+		// With travel times, quickest first; otherwise closest first.
+		rows.sort((a, b) => (a.t && b.t ? a.t.minutes - b.t.minutes : 0) || a.d - b.d);
+		return rows.slice(0, LIST_LIMIT);
 	});
+
+	/**
+	 * A venue's travel time, or null when it's out of reach. Venues the last search didn't see
+	 * (a place you just added, or one in an area you panned to) get a local estimate, kept only
+	 * if it's inside the routed area or within the estimated reach.
+	 */
+	function timeFor(v: OsmVenue): TravelTime | null {
+		if (!travel) return null;
+		if (travel.checked.has(v.osmId)) return travel.times.get(v.osmId) ?? null;
+		const m = estimateMinutes(
+			distanceMeters(travel.origin.lat, travel.origin.lng, v.lat, v.lng),
+			travel.mode
+		);
+		const reachable = travel.area ? inArea(v, travel.area) : m <= travel.minutes;
+		return reachable ? { minutes: Math.max(1, Math.round(m)), estimated: true } : null;
+	}
+
+	const reachSummary = $derived.by(() => {
+		if (!travel) return null;
+		const n = venues.filter((v) => timeFor(v) && (!onlyNew || !visited.has(v.osmId))).length;
+		const how = `${travel.minutes} min ${MODE_LABELS[travel.mode]}`;
+		return `${n} ${onlyNew ? 'new ' : ''}venue${n === 1 ? '' : 's'} within ${how}${travel.area ? '' : ' (estimated)'}`;
+	});
+
+	function travelLabel(t: TravelTime): string {
+		return `${t.estimated ? '≈ ' : ''}${t.minutes} min ${MODE_LABELS[travel?.mode ?? prefs.mode]}`;
+	}
 
 	const selected = $derived(venues.find((v) => v.osmId === selectedId) ?? null);
 	const selectedCustom = $derived(customs.find((c) => c.id === selectedId) ?? null);
@@ -218,31 +290,89 @@
 		osmVisited = visitedOsmIds(osm, await latestKnown());
 	}
 
+	/** "Search this area": from your location after "Near me", else from the map's center. */
 	async function search() {
 		if (!view || busy) return;
 		if (!origin?.you) origin = { lng: view.center[0], lat: view.center[1], you: false };
+		await searchFrom(origin);
+	}
+
+	/**
+	 * Works out where you can get to from `from` in the time limit, fetches the venues in that
+	 * area, and their travel times (spec §4.3).
+	 */
+	async function searchFrom(from: { lng: number; lat: number }) {
+		const run = ++travelRun;
 		busy = true;
 		error = null;
-		status = 'Searching OpenStreetMap…';
+		status = 'Working out where you can get to…';
 		try {
-			await knownLoaded;
-			const result = await loadVenues(getDb(), view.bbox, (b) => fetchOverpass(b, OVERPASS_URL));
+			const db = getDb();
+			await Promise.all([knownLoaded, settingsLoaded]);
+			const { mode } = prefs;
+			const limit = minutes;
+			const query = { origin: from, mode, minutes: limit, key: routingKey };
+			const reach = await travelArea(db, query);
+			if (run !== travelRun) return;
+			status = 'Searching OpenStreetMap…';
+			const result = await loadVenues(db, reach.searchBbox, (b) => fetchOverpass(b, OVERPASS_URL));
+			if (run !== travelRun) return;
 			osmVenues = result.venues;
 			osmVisited = visitedOsmIds(osmVenues, await latestKnown());
 			const version = customsVersion;
-			const added = await customVenuesIn(getDb(), view.bbox);
+			const added = await customVenuesIn(db, reach.searchBbox);
 			if (version === customsVersion) customs = added;
 			const count = venues.length;
 			status = `${count} venue${count === 1 ? '' : 's'} in this area${result.fetched ? '' : ' (saved on this device)'}`;
+			const timed = await travelTimes(db, {
+				...query,
+				area: reach.area,
+				destinations: venues.map((v) => ({ id: v.osmId, lat: v.lat, lng: v.lng }))
+			});
+			if (run !== travelRun) return;
+			travel = {
+				mode,
+				minutes: limit,
+				area: reach.area,
+				times: timed.times,
+				checked: new Set(venues.map((v) => v.osmId)),
+				origin: { lng: from.lng, lat: from.lat },
+				notice: reach.notice ?? timed.notice
+			};
 		} catch (e) {
+			if (run !== travelRun) return;
 			status = null;
 			error =
 				e instanceof AreaTooLargeError || e instanceof OverpassError
 					? e.message
 					: 'Venue search failed. Check your connection and try again.';
 		} finally {
-			busy = false;
+			if (run === travelRun) busy = false;
 		}
+	}
+
+	async function changeTravel(next: TravelPrefs) {
+		prefs = next;
+		await setTravelPrefs(getDb(), $state.snapshot(next));
+		if (origin) await searchFrom(origin);
+	}
+
+	function setMode(mode: TravelMode) {
+		if (mode !== prefs.mode) changeTravel({ ...prefs, mode });
+	}
+
+	function setMinutes(value: number) {
+		if (value !== minutes)
+			changeTravel({ ...prefs, minutes: { ...prefs.minutes, [prefs.mode]: value } });
+	}
+
+	function reachFeatures() {
+		return {
+			type: 'FeatureCollection' as const,
+			features: travel?.area
+				? [{ type: 'Feature' as const, geometry: travel.area, properties: {} }]
+				: []
+		};
 	}
 
 	function currentPosition(options: PositionOptions): Promise<GeolocationPosition> {
@@ -283,7 +413,7 @@
 		} else {
 			setViewWithoutMap(center, 14);
 		}
-		await search();
+		await searchFrom(origin);
 	}
 
 	function originFeatures() {
@@ -342,6 +472,14 @@
 	});
 
 	$effect(() => {
+		const data = reachFeatures();
+		const shown = travel ? (travel.area ? 'routed' : 'estimated') : null;
+		if (!mapReady || !map) return;
+		(map.getSource('reach') as GeoJSONSource | undefined)?.setData(data);
+		reachShown = shown;
+	});
+
+	$effect(() => {
 		const data = originFeatures();
 		if (!mapReady || !map) return;
 		const source = map.getSource('origin') as GeoJSONSource | undefined;
@@ -362,6 +500,10 @@
 		const saved = readSavedView();
 		let cancelled = false;
 		knownLoaded = loadKnown();
+		settingsLoaded = Promise.all([
+			getTravelPrefs(getDb()).then((p) => (prefs = p)),
+			getRoutingKey(getDb()).then((k) => (routingKey = k))
+		]);
 
 		(async () => {
 			try {
@@ -381,6 +523,20 @@
 				map.on('load', () => {
 					// Where distances are measured from: a blue "you are here" dot after Near me, or a
 					// ring at the center of a searched area. Drawn under the venues so it never blocks a tap.
+					// The area you can reach in the time limit, under everything else.
+					map!.addSource('reach', { type: 'geojson', data: reachFeatures() });
+					map!.addLayer({
+						id: 'reach-fill',
+						type: 'fill',
+						source: 'reach',
+						paint: { 'fill-color': '#2575e6', 'fill-opacity': 0.08 }
+					});
+					map!.addLayer({
+						id: 'reach-line',
+						type: 'line',
+						source: 'reach',
+						paint: { 'line-color': '#2575e6', 'line-width': 1.5, 'line-opacity': 0.6 }
+					});
 					map!.addSource('origin', { type: 'geojson', data: originFeatures() });
 					map!.addLayer({
 						id: 'origin-halo',
@@ -519,11 +675,42 @@
 		role="region"
 		data-highlighted={highlighted ?? undefined}
 		data-origin={originShown ?? undefined}
+		data-reach={reachShown ?? undefined}
 	>
 		{#if mapError}<p class="map-error">{mapError}</p>{/if}
 	</div>
 
 	<div class="page panel">
+		<div class="travel">
+			<fieldset class="modes">
+				<legend class="visually-hidden">Travel mode</legend>
+				{#each TRAVEL_MODES as m (m)}
+					<label class="mode" class:active={prefs.mode === m}>
+						<input
+							type="radio"
+							name="mode"
+							value={m}
+							checked={prefs.mode === m}
+							onchange={() => setMode(m)}
+						/>
+						{m === 'walk' ? 'Walk' : 'Drive'}
+					</label>
+				{/each}
+			</fieldset>
+			<label class="minutes">
+				<span>Within <strong>{minutes} min</strong></span>
+				<input
+					type="range"
+					min={MIN_MINUTES}
+					max={MAX_MINUTES}
+					step={MINUTES_STEP}
+					value={minutes}
+					aria-label="Time limit in minutes"
+					aria-valuetext={`${minutes} minutes`}
+					onchange={(e) => setMinutes(Number((e.currentTarget as HTMLInputElement).value))}
+				/>
+			</label>
+		</div>
 		<div class="toolbar">
 			<button class="button button-primary" type="button" onclick={nearMe} disabled={busy}>
 				Near me
@@ -620,12 +807,24 @@
 			</section>
 		{/if}
 
+		{#if reachSummary}
+			<p class="reach">{reachSummary}</p>
+		{/if}
+		{#if travel?.notice}
+			<p class="muted small">
+				{travel.notice}
+				{#if !routingKey}<a href={resolve('/settings')}>Add a key</a>{/if}
+			</p>
+		{/if}
+
 		{#if listed.length}
 			<p class="muted small">
-				Distances from {origin?.you ? 'your location' : 'the center of your search'}.
+				{travel ? 'Travel times' : 'Distances'} from {origin?.you
+					? 'your location'
+					: 'the center of your search'}.
 			</p>
 			<ul class="venues" aria-label="Venues">
-				{#each listed as { v, d } (v.osmId)}
+				{#each listed as { v, d, t } (v.osmId)}
 					<li>
 						<button
 							type="button"
@@ -634,7 +833,9 @@
 							onclick={() => select(v)}
 						>
 							<span class="name">{v.name}</span>
-							<span class="meta muted">{VENUE_KIND_LABELS[v.kind]} · {formatDistance(d)}</span>
+							<span class="meta muted"
+								>{VENUE_KIND_LABELS[v.kind]} · {t ? travelLabel(t) : formatDistance(d)}</span
+							>
 							<span class="badge" class:visited={visited.has(v.osmId)}>
 								{visited.has(v.osmId) ? 'Visited' : 'New'}
 							</span>
@@ -646,7 +847,8 @@
 		<p class="muted small">
 			Venue data © <a href="https://www.openstreetmap.org/copyright" rel="noopener noreferrer"
 				>OpenStreetMap contributors</a
-			>. Searches send only the map area, never your history.
+			>. Venue searches send only the map area; travel times send your location rounded to about 100
+			m. Never your history.
 		</p>
 	</div>
 </main>
@@ -678,6 +880,75 @@
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.5rem;
+	}
+
+	.travel {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem 1rem;
+		margin-bottom: 0.75rem;
+	}
+
+	.modes {
+		display: inline-flex;
+		margin: 0;
+		padding: 0;
+		border: 1px solid var(--color-border);
+		border-radius: 0.5rem;
+		overflow: hidden;
+	}
+
+	.mode {
+		display: inline-flex;
+		align-items: center;
+		min-height: 2.75rem;
+		padding: 0 1rem;
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.mode input {
+		position: absolute;
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	.mode.active {
+		background: var(--color-accent);
+		color: var(--color-accent-text);
+	}
+
+	.mode:has(input:focus-visible) {
+		outline: 2px solid var(--color-accent);
+		outline-offset: -4px;
+	}
+
+	.minutes {
+		display: grid;
+		flex: 1 1 10rem;
+		gap: 0.125rem;
+		font-size: 0.875rem;
+	}
+
+	.minutes input {
+		width: 100%;
+		min-height: 1.75rem;
+		accent-color: var(--color-accent);
+	}
+
+	.reach {
+		margin: 0.75rem 0 0;
+		font-weight: 600;
+	}
+
+	.visually-hidden {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
 	}
 
 	.toggle {

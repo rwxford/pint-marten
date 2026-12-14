@@ -41,8 +41,11 @@ an existing Chromium instead, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to its path.
 - **Offline support** comes from SvelteKit's built-in service worker (`src/service-worker/`).
   Request-handling rules live in `src/lib/sw/strategy.ts` so they can be unit tested.
 - **Content Security Policy** is set in `vite.config.ts` and emitted as a `<meta>` tag with
-  hashes for SvelteKit's inline bootstrap script. Only `'self'` is allowed today; add a host to
+  hashes for SvelteKit's inline bootstrap script. Besides `'self'`, it allows only the map tiles
+  (OpenFreeMap), the venue search (Overpass) and travel times (openrouteservice); add a host to
   `connect-src`/`img-src` only when a feature needs it.
+- **Travel times** (`src/lib/travel/`) come from openrouteservice with a key you paste in
+  Settings, stored only on the device. Without one, they're estimated from distance.
 
 ## Deployment
 

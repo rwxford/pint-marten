@@ -59,10 +59,11 @@
 		</section>
 	{/if}
 
+	<p><a href={resolve('/settings')}>Settings</a></p>
+
 	<section class="card" aria-labelledby="status-heading">
 		<h2 id="status-heading">Coming soon</h2>
 		<ul>
-			<li>Walk or drive: see what's new to you within a time limit</li>
 			<li>Non-alcoholic and beer / cider / mead filters</li>
 			<li>Airport mode for IAD, DCA, BWI, CLT, ATL and DEN</li>
 		</ul>

@@ -215,6 +215,30 @@ with the hybrid noted in style); everything else → beer. The user can correct 
   appear in the map and list like OSM venues, and are marked visited by hand ("I've been here")
   rather than matched against imported check-ins.
 
+**M4 implementation notes**
+
+- **Key (BYOK, bring your own key):** pasted on the Settings page and stored only in this
+  device's IndexedDB (`settings` table). "Delete all data" keeps it; cached routes are deleted.
+- **Controls:** Walk ⇄ Drive and a 5–60 minute slider (step 5) above the venue list, with a
+  separate limit per mode (defaults 15 and 20). Both are saved on the device. Changing either
+  re-runs the search from the same origin.
+- **With a key:** "Near me" or "Search this area" asks openrouteservice for the isochrone,
+  fetches venues in its bounding box, keeps those inside the polygon (ray-casting test, no
+  Turf dependency) and requests a matrix for the nearest 25. The area is drawn on the map and
+  the list shows routed minutes, quickest first. Venues beyond the nearest 25 show an
+  estimate marked "≈".
+- **Without a key, or when routing fails:** minutes are estimated from straight-line distance
+  (walk 4.8 km/h × 1.25 detour; drive 35 km/h × 1.35 detour + 2 min), marked "≈", with a note
+  linking to Settings. A refused key, a quota limit or a network error each get their own message.
+- **Search area:** the isochrone's bounds, clipped to 0.2° around the origin so one search never
+  exceeds the 25-cell venue-cache limit (about 20 × 20 km). Very long drives are cut off there.
+- **Privacy:** the origin is rounded to 3 decimals (about 110 m) before it is sent or used as a
+  cache key; requests send no cookies or referrer. Isochrones and matrix results are cached for
+  24 hours per rounded origin and mode (and minutes, for isochrones).
+- Venues the search didn't cover (a place added afterwards, or one panned to) get a local
+  estimate and are listed only if inside the routed area or the estimated reach.
+- The map isn't re-zoomed to the area after a search, so it stays where you were looking.
+
 ### 4.4 "New to me" ranking
 
 Each venue gets a novelty score:
@@ -523,7 +547,7 @@ current limits). For a single user this is plenty. Results are cached by
 | M1 | Scaffold | SvelteKit + PWA installable, CSP in place, CI running lint/typecheck/tests. **Done.** |
 | M2 | Import | Untappd export + generic mapper import into Dexie; review queue; idempotent re-import. **Done.** XLSX deferred (see §4.1). |
 | M3 | Map & venues | MapLibre map, Overpass venue fetch + cache, visited/unvisited styling. **Done.** |
-| M4 | Travel time | ORS isochrone + matrix, walk/drive toggle, minutes slider, ranked list |
+| M4 | Travel time | ORS isochrone + matrix, walk/drive toggle, minutes slider, ranked list. **In review.** |
 | M5 | Novelty & NA | Scoring per §4.4, NA tri-state per §4.5 |
 | M6 | Sightings | Paste/type menu parser, freshness |
 | M7 | Hand-off & backup | Apple/Google deep links; export/restore; persistence prompt |
@@ -541,6 +565,7 @@ current limits). For a single user this is plenty. Results are cached by
 | 7 | Product name | **Pint Marten** (§12). |
 | 8 | Places missing from the venue search | Tap a base-map label to add it; local only; visited is set by hand (§4.3). |
 | 9 | Keeping history current between exports | Log drinks in the app, by hand or by pasting Untappd's share text; later imports replace matching hand-logged rows; "I had a drink here" marks a venue visited with no drink (§4.1). Screenshot OCR (issue #14 option C) later, if at all. |
+| 10 | Routing key | Bring your own openrouteservice key, pasted in Settings and kept on the device; distance estimates without one (§4.3). |
 
 ### Still open
 
