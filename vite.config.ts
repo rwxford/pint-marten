@@ -30,8 +30,14 @@ export default defineConfig({
 					],
 					'img-src': ['self', 'data:', 'blob:', 'https://tiles.openfreemap.org'],
 					'font-src': ['self'],
-					// Map tiles/styles/fonts and OpenStreetMap venue search (src/lib/map/config.ts).
-					'connect-src': ['self', 'https://tiles.openfreemap.org', 'https://overpass-api.de'],
+					// Map tiles/styles/fonts and OpenStreetMap venue search (src/lib/map/config.ts), and
+					// openrouteservice travel times when you add a key (src/lib/travel/ors.ts).
+					'connect-src': [
+						'self',
+						'https://tiles.openfreemap.org',
+						'https://overpass-api.de',
+						'https://api.openrouteservice.org'
+					],
 					'manifest-src': ['self'],
 					'worker-src': ['self'],
 					'base-uri': ['none'],

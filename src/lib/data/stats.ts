@@ -32,9 +32,13 @@ export async function getStats(db: PintMartenDB): Promise<Stats> {
 	};
 }
 
-/** Removes every record. The database itself stays so the app keeps working. */
+/**
+ * Removes every record. Settings (such as the routing key) stay; cached routes go, since they
+ * hold places you searched from. The database itself stays so the app keeps working.
+ */
 export async function deleteAllData(db: PintMartenDB): Promise<void> {
-	await db.transaction('rw', db.tables, async () => {
-		await Promise.all(db.tables.map((t) => t.clear()));
+	const tables = db.tables.filter((t) => t.name !== 'settings');
+	await db.transaction('rw', tables, async () => {
+		await Promise.all(tables.map((t) => t.clear()));
 	});
 }

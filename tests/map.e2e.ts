@@ -140,7 +140,7 @@ test('finds venues near me and marks the ones I have visited', async ({ page }) 
 		'node/108'
 	);
 	// Selecting recenters the map but distances stay measured from the user.
-	await expect(page.getByText('Distances from your location.')).toBeVisible();
+	await expect(page.getByText('Travel times from your location.')).toBeVisible();
 	await expect(list.getByRole('listitem').first()).toContainText('Garden Hall');
 
 	expect(problems.filter((p) => !p.includes('WebGL'))).toEqual([]);

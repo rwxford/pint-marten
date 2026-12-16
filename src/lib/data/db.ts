@@ -105,6 +105,19 @@ export interface CustomVenue {
 	addedAt: number;
 }
 
+/** One app setting (spec §4.2 "Settings"), e.g. the routing key or the last travel mode. */
+export interface Setting {
+	key: string;
+	value: unknown;
+}
+
+/** A routing response kept for a day, keyed by rounded origin, mode and limit (spec §5). */
+export interface RouteCacheEntry {
+	key: string;
+	fetchedAt: number;
+	data: unknown;
+}
+
 export type PintMartenDB = Dexie & {
 	producers: EntityTable<Producer, 'id'>;
 	drinks: EntityTable<Drink, 'id'>;
@@ -116,6 +129,8 @@ export type PintMartenDB = Dexie & {
 	osmVenues: EntityTable<OsmVenue, 'osmId'>;
 	osmCells: EntityTable<OsmCell, 'cell'>;
 	customVenues: EntityTable<CustomVenue, 'id'>;
+	settings: EntityTable<Setting, 'key'>;
+	routeCache: EntityTable<RouteCacheEntry, 'key'>;
 };
 
 export function openDatabase(name = 'pint-marten'): PintMartenDB {
@@ -131,6 +146,7 @@ export function openDatabase(name = 'pint-marten'): PintMartenDB {
 	db.version(2).stores({ aliases: '&key, [kind+targetId]' });
 	db.version(3).stores({ osmVenues: '&osmId, cell', osmCells: '&cell' });
 	db.version(4).stores({ customVenues: '&id, lat' });
+	db.version(5).stores({ settings: '&key', routeCache: '&key, fetchedAt' });
 	return db;
 }
 

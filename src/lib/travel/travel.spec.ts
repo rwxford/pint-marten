@@ -1,0 +1,311 @@
+import 'fake-indexeddb/auto';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { openDatabase, type PintMartenDB } from '../data/db';
+import { deleteAllData } from '../data/stats';
+import { countCells, MAX_CELLS_PER_SEARCH } from '../venues/grid';
+import { estimateMinutes, estimateReachMeters } from './estimate';
+import { areaBbox, clipToSearchLimit, inArea, roundForRouting } from './geometry';
+import { fetchIsochrone, fetchMatrix, MATRIX_LIMIT, ORS_ORIGIN, OrsError } from './ors';
+import {
+	clampMinutes,
+	getRoutingKey,
+	getTravelPrefs,
+	normalizeRoutingKey,
+	setRoutingKey,
+	setTravelPrefs
+} from './settings';
+import { NO_KEY_NOTICE, ROUTE_CACHE_TTL_MS, travelArea, travelTimes } from './travel';
+import type { AreaGeometry } from './types';
+
+const KEY = '5b3ce3597851110001cf6248abcdef0123456789';
+const origin = { lat: 35.77961, lng: -78.63824 };
+/** A square about 1.1 km across around the origin. */
+const square: AreaGeometry = {
+	type: 'Polygon',
+	coordinates: [
+		[
+			[-78.645, 35.775],
+			[-78.632, 35.775],
+			[-78.632, 35.785],
+			[-78.645, 35.785],
+			[-78.645, 35.775]
+		]
+	]
+};
+
+function jsonResponse(body: unknown, status = 200) {
+	return new Response(JSON.stringify(body), {
+		status,
+		headers: { 'Content-Type': 'application/json' }
+	});
+}
+
+let db: PintMartenDB;
+let n = 0;
+beforeEach(() => {
+	db = openDatabase(`travel-${n++}`);
+});
+
+describe('geometry', () => {
+	it('tests points against polygons with holes and multipolygons', () => {
+		expect(inArea({ lng: -78.64, lat: 35.78 }, square)).toBe(true);
+		expect(inArea({ lng: -78.65, lat: 35.78 }, square)).toBe(false);
+		const holed: AreaGeometry = {
+			type: 'Polygon',
+			coordinates: [
+				square.coordinates[0],
+				[
+					[-78.641, 35.779],
+					[-78.639, 35.779],
+					[-78.639, 35.781],
+					[-78.641, 35.781],
+					[-78.641, 35.779]
+				]
+			]
+		};
+		expect(inArea({ lng: -78.64, lat: 35.78 }, holed)).toBe(false);
+		const multi: AreaGeometry = {
+			type: 'MultiPolygon',
+			coordinates: [
+				square.coordinates,
+				[
+					[
+						[0, 0],
+						[1, 0],
+						[1, 1],
+						[0, 1],
+						[0, 0]
+					]
+				]
+			]
+		};
+		expect(inArea({ lng: 0.5, lat: 0.5 }, multi)).toBe(true);
+		expect(areaBbox(square)).toEqual({
+			south: 35.775,
+			west: -78.645,
+			north: 35.785,
+			east: -78.632
+		});
+	});
+
+	it('keeps travel searches within the venue cache limit', () => {
+		const huge = { south: 35, west: -79.5, north: 36.5, east: -77.5 };
+		const clipped = clipToSearchLimit(huge, origin);
+		expect(countCells(clipped)).toBeLessThanOrEqual(MAX_CELLS_PER_SEARCH);
+		expect(clipped.south).toBeLessThan(origin.lat);
+		expect(clipped.east).toBeGreaterThan(origin.lng);
+	});
+
+	it('rounds locations to about 110 m before sending them', () => {
+		expect(roundForRouting(origin)).toEqual({ lat: 35.78, lng: -78.638 });
+	});
+});
+
+describe('estimates', () => {
+	it('turns distance into minutes and back', () => {
+		expect(Math.round(estimateMinutes(1000, 'walk'))).toBe(16);
+		expect(Math.round(estimateMinutes(10_000, 'drive'))).toBe(25);
+		for (const mode of ['walk', 'drive'] as const)
+			expect(estimateMinutes(estimateReachMeters(20, mode), mode)).toBeCloseTo(20);
+	});
+});
+
+describe('openrouteservice client', () => {
+	it('requests an isochrone with the key and rounded inputs', async () => {
+		const fetchImpl = vi.fn(async () =>
+			jsonResponse({ type: 'FeatureCollection', features: [{ geometry: square }] })
+		);
+		const area = await fetchIsochrone({ lat: 35.78, lng: -78.638 }, 'walk', 15, KEY, fetchImpl);
+		expect(area).toEqual(square);
+		const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+		expect(url).toBe(`${ORS_ORIGIN}/v2/isochrones/foot-walking`);
+		expect((init.headers as Record<string, string>).Authorization).toBe(KEY);
+		expect(JSON.parse(init.body as string)).toEqual({
+			locations: [[-78.638, 35.78]],
+			range: [900],
+			range_type: 'time'
+		});
+	});
+
+	it('requests a one-to-many matrix', async () => {
+		const fetchImpl = vi.fn(async () => jsonResponse({ durations: [[120, null]] }));
+		const seconds = await fetchMatrix(
+			{ lat: 1, lng: 2 },
+			[
+				{ lat: 3, lng: 4 },
+				{ lat: 5, lng: 6 }
+			],
+			'drive',
+			KEY,
+			fetchImpl
+		);
+		expect(seconds).toEqual([120, null]);
+		const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+		expect(url).toBe(`${ORS_ORIGIN}/v2/matrix/driving-car`);
+		expect(JSON.parse(init.body as string)).toEqual({
+			locations: [
+				[2, 1],
+				[4, 3],
+				[6, 5]
+			],
+			sources: [0],
+			destinations: [1, 2],
+			metrics: ['duration']
+		});
+	});
+
+	it('maps failures to kinds the app can explain', async () => {
+		const run = (f: typeof fetch) => fetchIsochrone(origin, 'walk', 15, KEY, f);
+		await expect(run(async () => jsonResponse({}, 403))).rejects.toMatchObject({ kind: 'auth' });
+		await expect(run(async () => jsonResponse({}, 429))).rejects.toMatchObject({ kind: 'quota' });
+		await expect(run(async () => jsonResponse({}, 500))).rejects.toMatchObject({ kind: 'service' });
+		await expect(run(async () => jsonResponse({ features: [] }))).rejects.toBeInstanceOf(OrsError);
+		await expect(
+			run(async () => {
+				throw new TypeError('offline');
+			})
+		).rejects.toMatchObject({ kind: 'network' });
+	});
+});
+
+describe('travelArea', () => {
+	it('estimates a search area without a key, without any request', async () => {
+		const fetchImpl = vi.fn();
+		const r = await travelArea(db, { origin, mode: 'walk', minutes: 15, key: null, fetchImpl });
+		expect(r).toMatchObject({ area: null, notice: NO_KEY_NOTICE });
+		expect(r.searchBbox.north - r.searchBbox.south).toBeGreaterThan(0.015);
+		expect(fetchImpl).not.toHaveBeenCalled();
+	});
+
+	it('caches routed areas for a day per rounded origin, mode and minutes', async () => {
+		const fetchImpl = vi.fn(async () => jsonResponse({ features: [{ geometry: square }] }));
+		const q = { origin, mode: 'walk' as const, minutes: 15, key: KEY, fetchImpl, now: 1_000 };
+		expect((await travelArea(db, q)).area).toEqual(square);
+		await travelArea(db, { ...q, origin: { lat: 35.7798, lng: -78.6381 } });
+		expect(fetchImpl).toHaveBeenCalledTimes(1);
+		await travelArea(db, { ...q, minutes: 20 });
+		await travelArea(db, { ...q, mode: 'drive' });
+		await travelArea(db, { ...q, now: 1_000 + ROUTE_CACHE_TTL_MS + 1 });
+		expect(fetchImpl).toHaveBeenCalledTimes(4);
+	});
+
+	it('falls back to estimates when routing fails', async () => {
+		const r = await travelArea(db, {
+			origin,
+			mode: 'walk',
+			minutes: 15,
+			key: KEY,
+			fetchImpl: async () => jsonResponse({}, 401)
+		});
+		expect(r.area).toBeNull();
+		expect(r.notice).toMatch(/didn’t accept your key.*estimated/);
+	});
+});
+
+describe('travelTimes', () => {
+	const inside = { id: 'node/1', lat: 35.7797, lng: -78.6381 };
+	const alsoInside = { id: 'node/2', lat: 35.783, lng: -78.635 };
+	const outside = { id: 'node/3', lat: 35.8, lng: -78.6 };
+
+	it('keeps venues inside the area and routes the nearest', async () => {
+		const fetchImpl = vi.fn(async () => jsonResponse({ durations: [[95, 610]] }));
+		const q = {
+			origin,
+			mode: 'walk' as const,
+			minutes: 15,
+			key: KEY,
+			area: square,
+			destinations: [outside, alsoInside, inside],
+			fetchImpl
+		};
+		const { times, notice } = await travelTimes(db, q);
+		expect(notice).toBeNull();
+		expect([...times.keys()]).toEqual(['node/1', 'node/2']);
+		expect(times.get('node/1')).toEqual({ minutes: 2, estimated: false });
+		expect(times.get('node/2')).toEqual({ minutes: 10, estimated: false });
+		// Closest first in the request.
+		const body = JSON.parse(
+			(fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body as string
+		);
+		expect(body.locations[1]).toEqual([inside.lng, inside.lat]);
+
+		// Cached: a second look sends nothing.
+		await travelTimes(db, q);
+		expect(fetchImpl).toHaveBeenCalledTimes(1);
+	});
+
+	it('routes at most MATRIX_LIMIT venues and estimates the rest', async () => {
+		const many = Array.from({ length: MATRIX_LIMIT + 5 }, (_, i) => ({
+			id: `node/${100 + i}`,
+			lat: 35.776 + i * 0.0002,
+			lng: -78.64
+		}));
+		const fetchImpl = vi.fn(async () =>
+			jsonResponse({ durations: [Array(MATRIX_LIMIT).fill(300)] })
+		);
+		const { times } = await travelTimes(db, {
+			origin,
+			mode: 'walk',
+			minutes: 15,
+			key: KEY,
+			area: square,
+			destinations: many,
+			fetchImpl
+		});
+		const values = [...times.values()];
+		expect(values.filter((t) => !t.estimated)).toHaveLength(MATRIX_LIMIT);
+		expect(values.filter((t) => t.estimated)).toHaveLength(5);
+	});
+
+	it('estimates without a key, keeping only venues within the limit', async () => {
+		const { times } = await travelTimes(db, {
+			origin,
+			mode: 'walk',
+			minutes: 15,
+			key: null,
+			area: null,
+			destinations: [inside, outside]
+		});
+		expect([...times.keys()]).toEqual(['node/1']);
+		expect(times.get('node/1')!.estimated).toBe(true);
+	});
+
+	it('keeps estimates when the matrix request fails', async () => {
+		const { times, notice } = await travelTimes(db, {
+			origin,
+			mode: 'walk',
+			minutes: 15,
+			key: KEY,
+			area: square,
+			destinations: [inside],
+			fetchImpl: async () => jsonResponse({}, 429)
+		});
+		expect(times.get('node/1')!.estimated).toBe(true);
+		expect(notice).toMatch(/request limit/);
+	});
+});
+
+describe('settings', () => {
+	it('stores travel preferences and repairs bad values', async () => {
+		expect(await getTravelPrefs(db)).toEqual({ mode: 'walk', minutes: { walk: 15, drive: 20 } });
+		await setTravelPrefs(db, { mode: 'drive', minutes: { walk: 25, drive: 45 } });
+		expect(await getTravelPrefs(db)).toEqual({ mode: 'drive', minutes: { walk: 25, drive: 45 } });
+		await db.settings.put({ key: 'travel', value: { mode: 'fly', minutes: { walk: 999 } } });
+		expect(await getTravelPrefs(db)).toEqual({ mode: 'walk', minutes: { walk: 60, drive: 20 } });
+		expect(clampMinutes(7)).toBe(5);
+		expect(clampMinutes(NaN)).toBe(5);
+	});
+
+	it('stores the routing key and keeps it when history is deleted', async () => {
+		expect(normalizeRoutingKey(`  ${KEY}\n`)).toBe(KEY);
+		expect(normalizeRoutingKey('two words here and more')).toBeNull();
+		expect(normalizeRoutingKey('short')).toBeNull();
+		await setRoutingKey(db, KEY);
+		await db.routeCache.put({ key: 'x', fetchedAt: 1, data: {} });
+		await deleteAllData(db);
+		expect(await getRoutingKey(db)).toBe(KEY);
+		expect(await db.routeCache.count()).toBe(0);
+		await setRoutingKey(db, null);
+		expect(await getRoutingKey(db)).toBeNull();
+	});
+});
