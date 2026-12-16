@@ -222,6 +222,10 @@ with the hybrid noted in style); everything else → beer. The user can correct 
 - **Controls:** Walk ⇄ Drive and a 5–60 minute slider (step 5) above the venue list, with a
   separate limit per mode (defaults 15 and 20). Both are saved on the device. Changing either
   re-runs the search from the same origin.
+- **Host:** openrouteservice is served by HeiGIT at `https://api.heigit.org/openrouteservice/v2/…`
+  (CORS open to browsers; key in the `Authorization` header). The old `api.openrouteservice.org`
+  was deprecated on 2026-04-28 and answers **410 Gone** since 2026-11-24. Keys come from
+  `account.heigit.org` and are long base64 strings, so Settings accepts up to 1,000 characters.
 - **With a key:** "Near me" or "Search this area" asks openrouteservice for the isochrone,
   fetches venues in its bounding box, keeps those inside the polygon (ray-casting test, no
   Turf dependency) and requests a matrix for the nearest 25. The area is drawn on the map and
@@ -547,7 +551,7 @@ current limits). For a single user this is plenty. Results are cached by
 | M1 | Scaffold | SvelteKit + PWA installable, CSP in place, CI running lint/typecheck/tests. **Done.** |
 | M2 | Import | Untappd export + generic mapper import into Dexie; review queue; idempotent re-import. **Done.** XLSX deferred (see §4.1). |
 | M3 | Map & venues | MapLibre map, Overpass venue fetch + cache, visited/unvisited styling. **Done.** |
-| M4 | Travel time | ORS isochrone + matrix, walk/drive toggle, minutes slider, ranked list. **In review.** |
+| M4 | Travel time | ORS isochrone + matrix, walk/drive toggle, minutes slider, ranked list. **Done.** |
 | M5 | Novelty & NA | Scoring per §4.4, NA tri-state per §4.5 |
 | M6 | Sightings | Paste/type menu parser, freshness |
 | M7 | Hand-off & backup | Apple/Google deep links; export/restore; persistence prompt |

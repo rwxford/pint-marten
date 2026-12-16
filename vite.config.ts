@@ -36,7 +36,7 @@ export default defineConfig({
 						'self',
 						'https://tiles.openfreemap.org',
 						'https://overpass-api.de',
-						'https://api.openrouteservice.org'
+						'https://api.heigit.org'
 					],
 					'manifest-src': ['self'],
 					'worker-src': ['self'],

@@ -43,8 +43,11 @@ export async function setTravelPrefs(db: PintMartenDB, prefs: TravelPrefs): Prom
 	await db.settings.put({ key: TRAVEL_PREFS, value: prefs });
 }
 
-/** Keys are short ASCII tokens; anything with spaces or controls is a paste mistake. */
-const KEY_PATTERN = /^[\x21-\x7e]{16,200}$/;
+/**
+ * Keys are printable ASCII tokens (HeiGIT's are long base64 strings); anything with spaces or
+ * controls is a paste mistake.
+ */
+const KEY_PATTERN = /^[\x21-\x7e]{16,1000}$/;
 
 export function normalizeRoutingKey(input: string): string | null {
 	const key = input.trim();
