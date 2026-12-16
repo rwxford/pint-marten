@@ -118,7 +118,8 @@ describe('openrouteservice client', () => {
 		const area = await fetchIsochrone({ lat: 35.78, lng: -78.638 }, 'walk', 15, KEY, fetchImpl);
 		expect(area).toEqual(square);
 		const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
-		expect(url).toBe(`${ORS_ORIGIN}/v2/isochrones/foot-walking`);
+		expect(url).toBe('https://api.heigit.org/openrouteservice/v2/isochrones/foot-walking');
+		expect(url.startsWith(ORS_ORIGIN)).toBe(true);
 		expect((init.headers as Record<string, string>).Authorization).toBe(KEY);
 		expect(JSON.parse(init.body as string)).toEqual({
 			locations: [[-78.638, 35.78]],
@@ -141,7 +142,7 @@ describe('openrouteservice client', () => {
 		);
 		expect(seconds).toEqual([120, null]);
 		const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
-		expect(url).toBe(`${ORS_ORIGIN}/v2/matrix/driving-car`);
+		expect(url).toBe('https://api.heigit.org/openrouteservice/v2/matrix/driving-car');
 		expect(JSON.parse(init.body as string)).toEqual({
 			locations: [
 				[2, 1],
@@ -300,6 +301,9 @@ describe('settings', () => {
 		expect(normalizeRoutingKey(`  ${KEY}\n`)).toBe(KEY);
 		expect(normalizeRoutingKey('two words here and more')).toBeNull();
 		expect(normalizeRoutingKey('short')).toBeNull();
+		// HeiGIT keys are long base64 strings.
+		const long = `ey${'A'.repeat(180)}NDYy${'B'.repeat(20)}0=`;
+		expect(normalizeRoutingKey(long)).toBe(long);
 		await setRoutingKey(db, KEY);
 		await db.routeCache.put({ key: 'x', fetchedAt: 1, data: {} });
 		await deleteAllData(db);

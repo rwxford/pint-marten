@@ -1,7 +1,13 @@
 import type { AreaGeometry, LngLat, TravelMode } from './types';
 
-/** openrouteservice hosted API (spec §5). Must match connect-src in vite.config.ts. */
-export const ORS_ORIGIN = 'https://api.openrouteservice.org';
+/**
+ * openrouteservice hosted API (spec §5), served by HeiGIT. Must match connect-src in
+ * vite.config.ts. The old host, api.openrouteservice.org, has answered 410 Gone since
+ * 2026-11-24.
+ */
+export const ORS_ORIGIN = 'https://api.heigit.org';
+/** Path prefix for openrouteservice on the shared HeiGIT API host. */
+export const ORS_BASE_PATH = '/openrouteservice/v2';
 
 export const ORS_PROFILES: Record<TravelMode, string> = {
 	walk: 'foot-walking',
@@ -80,7 +86,7 @@ export async function fetchIsochrone(
 	fetchImpl: Fetch = fetch
 ): Promise<AreaGeometry> {
 	const data = (await post(
-		`/v2/isochrones/${ORS_PROFILES[mode]}`,
+		`${ORS_BASE_PATH}/isochrones/${ORS_PROFILES[mode]}`,
 		{ locations: [[origin.lng, origin.lat]], range: [minutes * 60], range_type: 'time' },
 		key,
 		fetchImpl,
@@ -113,7 +119,7 @@ export async function fetchMatrix(
 	if (destinations.length === 0) return [];
 	if (destinations.length > MATRIX_LIMIT) throw new RangeError('Too many destinations');
 	const data = (await post(
-		`/v2/matrix/${ORS_PROFILES[mode]}`,
+		`${ORS_BASE_PATH}/matrix/${ORS_PROFILES[mode]}`,
 		{
 			locations: [origin, ...destinations].map((p) => [p.lng, p.lat]),
 			sources: [0],

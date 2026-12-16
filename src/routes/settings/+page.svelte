@@ -61,14 +61,12 @@
 		</p>
 		<ol class="steps">
 			<li>
-				<a
-					href="https://openrouteservice.org/dev/#/signup"
-					rel="noopener noreferrer external"
-					target="_blank">Sign up at openrouteservice</a
-				>.
+				<a href="https://account.heigit.org/" rel="noopener noreferrer external" target="_blank"
+					>Sign up or log in at HeiGIT</a
+				>, which runs openrouteservice.
 			</li>
-			<li>In the dashboard, create a token (the free “Standard” plan is plenty).</li>
-			<li>Copy the key and paste it below.</li>
+			<li>On the API Key tab, copy your key (the free plan is plenty).</li>
+			<li>Paste it below.</li>
 		</ol>
 		<p class="muted small">
 			The key is stored only on this device. Travel searches send openrouteservice your location

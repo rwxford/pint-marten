@@ -46,7 +46,7 @@ async function mockServices(page: Page, orsStatus = 200) {
 	await page.route('https://overpass-api.de/**', (route) =>
 		route.fulfill({ contentType: 'application/json', body: overpass })
 	);
-	await page.route('https://api.openrouteservice.org/**', (route) => {
+	await page.route('https://api.heigit.org/**', (route) => {
 		const req = route.request();
 		const path = new URL(req.url()).pathname;
 		const body = req.postDataJSON();
@@ -138,8 +138,8 @@ test('uses openrouteservice for the reachable area and travel times', async ({ p
 
 	// The key goes in the header, and the location is rounded to about 100 m.
 	expect(ors.map((c) => c.path)).toEqual([
-		'/v2/isochrones/foot-walking',
-		'/v2/matrix/foot-walking'
+		'/openrouteservice/v2/isochrones/foot-walking',
+		'/openrouteservice/v2/matrix/foot-walking'
 	]);
 	expect(ors.every((c) => c.auth === KEY)).toBe(true);
 	expect(ors[0].body.locations).toEqual([[-78.638, 35.78]]);
@@ -150,8 +150,8 @@ test('uses openrouteservice for the reachable area and travel times', async ({ p
 	await page.getByRole('radio', { name: 'Drive' }).check({ force: true });
 	await expect(page.getByText('4 venues within 20 min drive', { exact: true })).toBeVisible();
 	expect(ors.map((c) => c.path).slice(2)).toEqual([
-		'/v2/isochrones/driving-car',
-		'/v2/matrix/driving-car'
+		'/openrouteservice/v2/isochrones/driving-car',
+		'/openrouteservice/v2/matrix/driving-car'
 	]);
 
 	// Back to walking reuses the saved results.
