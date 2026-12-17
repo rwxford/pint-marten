@@ -1,6 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { buildOverpassQuery, fetchOverpass, OverpassError, parseOverpass, venueKind } from './osm';
+import {
+	buildOverpassQuery,
+	fetchOverpass,
+	fetchOverpassAny,
+	OVERPASS_UNAVAILABLE,
+	OverpassError,
+	parseOverpass,
+	venueKind
+} from './osm';
 
 const fixture = JSON.parse(readFileSync('tests/fixtures/overpass-raleigh.json', 'utf8'));
 const box = { south: 35.75, west: -78.7, north: 35.8, east: -78.6 };
@@ -85,5 +93,66 @@ describe('fetchOverpass', () => {
 		const broken = vi.fn().mockResolvedValue(new Response('', { status: 400 }));
 		await expect(fetchOverpass(box, 'x', broken)).rejects.toBeInstanceOf(OverpassError);
 		await expect(fetchOverpass(box, 'x', broken)).rejects.toMatchObject({ busy: false });
+	});
+});
+
+describe('fetchOverpass failures the main instance has shown', () => {
+	it('treats a reset connection or unreadable error page as a failed instance', async () => {
+		const reset = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+		await expect(fetchOverpass(box, 'x', reset)).rejects.toMatchObject({ busy: true });
+		const html = vi.fn().mockResolvedValue(new Response('<html>502</html>'));
+		await expect(fetchOverpass(box, 'x', html)).rejects.toBeInstanceOf(OverpassError);
+	});
+
+	it('treats a query the server gave up on as a failure, not as "no venues"', async () => {
+		const gaveUp = vi
+			.fn()
+			.mockResolvedValue(
+				new Response(
+					JSON.stringify({ elements: [], remark: 'runtime error: Query timed out in "query"' })
+				)
+			);
+		await expect(fetchOverpass(box, 'x', gaveUp)).rejects.toBeInstanceOf(OverpassError);
+	});
+});
+
+describe('fetchOverpassAny', () => {
+	const ok = () => new Response(JSON.stringify(fixture));
+
+	it('falls back to the next instance when one fails', async () => {
+		const fetchFn = vi
+			.fn()
+			.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+			.mockResolvedValueOnce(new Response('', { status: 429 }))
+			.mockResolvedValueOnce(ok());
+		const venues = await fetchOverpassAny(
+			box,
+			['https://a/i', 'https://b/i', 'https://c/i'],
+			fetchFn
+		);
+		expect(venues).toHaveLength(7);
+		expect(fetchFn.mock.calls.map((c) => c[0])).toEqual([
+			'https://a/i',
+			'https://b/i',
+			'https://c/i'
+		]);
+	});
+
+	it('stops at the first instance that answers', async () => {
+		const fetchFn = vi.fn().mockResolvedValue(ok());
+		await fetchOverpassAny(box, ['https://a/i', 'https://b/i'], fetchFn);
+		expect(fetchFn).toHaveBeenCalledTimes(1);
+	});
+
+	it('says plainly that the service is down when every instance fails', async () => {
+		const fetchFn = vi.fn().mockResolvedValue(new Response('', { status: 502 }));
+		await expect(
+			fetchOverpassAny(box, ['https://a/i', 'https://b/i'], fetchFn)
+		).rejects.toMatchObject({
+			message: OVERPASS_UNAVAILABLE,
+			busy: true
+		});
+		expect(OVERPASS_UNAVAILABLE).not.toMatch(/connection/i);
+		expect(fetchFn).toHaveBeenCalledTimes(2);
 	});
 });

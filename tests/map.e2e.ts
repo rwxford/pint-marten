@@ -2,6 +2,9 @@ import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 
 const overpass = readFileSync('tests/fixtures/overpass-raleigh.json', 'utf8');
+/** Every Overpass instance the app may try (src/lib/map/config.ts), so none is reached for real. */
+const OVERPASS =
+	/^https:\/\/(overpass-api\.de|overpass\.private\.coffee|overpass\.kumi\.systems)\//;
 
 // Minimal map style so tests never depend on the real tile server.
 // One labeled place stands in for the base map's points of interest: a restaurant the venue
@@ -43,7 +46,7 @@ async function mockServices(page: Page, overpassStatus = 200) {
 	await page.route('https://tiles.openfreemap.org/**', (route) =>
 		route.fulfill({ contentType: 'application/json', body: style })
 	);
-	await page.route('https://overpass-api.de/**', (route) => {
+	await page.route(OVERPASS, (route) => {
 		calls.overpass++;
 		calls.bodies.push(route.request().postData() ?? '');
 		return overpassStatus === 200
@@ -159,13 +162,39 @@ test('uses the saved area on the next visit without searching again', async ({ p
 	expect(calls.overpass).toBe(1);
 });
 
-test('explains when the venue search service is busy', async ({ page }) => {
-	await mockServices(page, 429);
+test('says plainly when every venue search instance is down', async ({ page }) => {
+	const calls = await mockServices(page, 429);
 	await gotoMap(page);
 	await page.getByRole('button', { name: 'Near me' }).click();
 	await expect(page.getByRole('alert')).toHaveText(
-		'The venue search service is busy. Try again in a minute.'
+		'The OpenStreetMap venue search isn’t answering right now. Try again in a few minutes; places you’ve already searched still show.'
 	);
+	await expect(page.getByRole('alert')).not.toContainText('connection');
+	// The main instance and both mirrors were tried.
+	expect(calls.overpass).toBe(3);
+});
+
+test('falls back to a mirror when the main venue search instance fails', async ({ page }) => {
+	const problems = trackProblems(page);
+	await mockServices(page);
+	const hosts: string[] = [];
+	// The main instance resets the connection, as it did in December 2026; the mirrors answer.
+	await page.route('https://overpass-api.de/**', (route) => {
+		hosts.push('overpass-api.de');
+		return route.abort('connectionreset');
+	});
+	page.on('request', (r) => {
+		const host = new URL(r.url()).host;
+		if (host.startsWith('overpass.')) hosts.push(host);
+	});
+	await gotoMap(page);
+	await page.getByRole('button', { name: 'Near me' }).click();
+	await expect(page.getByRole('status')).toHaveText('7 venues in this area');
+	expect(hosts).toEqual(['overpass-api.de', 'overpass.private.coffee']);
+	// The aborted request logs a network error; nothing else may.
+	expect(
+		problems.filter((p) => !/overpass-api\.de|ERR_CONNECTION_RESET|Failed to load resource/.test(p))
+	).toEqual([]);
 });
 
 test('a tap near a venue dot selects it without a pixel-exact hit', async ({ page }) => {

@@ -2,6 +2,9 @@ import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 
 const overpass = readFileSync('tests/fixtures/overpass-raleigh.json', 'utf8');
+/** Every Overpass instance the app may try (src/lib/map/config.ts), so none is reached for real. */
+const OVERPASS =
+	/^https:\/\/(overpass-api\.de|overpass\.private\.coffee|overpass\.kumi\.systems)\//;
 const style = JSON.stringify({
 	version: 8,
 	sources: {},
@@ -27,7 +30,7 @@ async function searchNearMe(page: Page) {
 	await page.route('https://tiles.openfreemap.org/**', (route) =>
 		route.fulfill({ contentType: 'application/json', body: style })
 	);
-	await page.route('https://overpass-api.de/**', (route) =>
+	await page.route(OVERPASS, (route) =>
 		route.fulfill({ contentType: 'application/json', body: overpass })
 	);
 	await page.goto('/map');

@@ -198,6 +198,14 @@ with the hybrid noted in style); everything else → beer. The user can correct 
 
 **M3 implementation notes**
 
+- **Overpass instances:** the public `overpass-api.de` had long outages in Nov–Dec 2026
+  (connection resets, 502s, bans), so a search tries it first and then two independent
+  mirrors running the same software. A reset connection, an error page without CORS headers,
+  an unreadable answer and an HTTP 200 carrying a runtime error all count as that instance
+  failing. When every instance fails, the map says the OpenStreetMap venue search isn't
+  answering (never "check your connection") and venues already saved on the device keep
+  showing. On 2026-12-17 all three were down at once (main: resets; mirrors: database not
+  running), so mirrors reduce outages but can't remove them; a self-hosted instance would.
 - Venue searches are explicit ("Near me" or "Search this area", zoom 12+) rather than on every
   pan, to stay within the public Overpass server's fair-use limits. Results are cached per
   0.05° grid cell (~5.5 km) for 7 days; one search covers at most 25 cells (~20 km square).
@@ -476,7 +484,7 @@ to publishing a website, not running a service.
 |---|---|---|
 | Static host | Nothing user-specific | App load/update |
 | OpenFreeMap | Map tile coordinates (reveals approximate viewing area) | Map pan/zoom |
-| Overpass API | Bounding box | Venue search (cached 7 days) |
+| Overpass API (`overpass-api.de`, then mirrors `overpass.private.coffee`, `overpass.kumi.systems`) | Bounding box | Venue search (cached 7 days); a mirror is asked only when the one before it failed |
 | openrouteservice | User coordinates (rounded to ~100 m) + venue coordinates | Travel-time search |
 | Open Brewery DB | Brewery name query | Optional enrichment |
 
