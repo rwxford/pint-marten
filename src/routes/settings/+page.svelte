@@ -16,8 +16,11 @@
 		loaded = true;
 	});
 
-	/** Shows only the ends of a saved key, so it can be recognized but not read off the screen. */
-	const masked = (key: string) => `${key.slice(0, 4)}…${key.slice(-4)}`;
+	/**
+	 * Shows only the last 8 characters of a saved key, enough to tell keys apart (HeiGIT keys
+	 * all start alike) without putting the key on screen.
+	 */
+	const masked = (key: string) => `…${key.slice(-8)}`;
 
 	async function save(event: SubmitEvent) {
 		event.preventDefault();
@@ -86,7 +89,7 @@
 						autocomplete="off"
 						autocapitalize="off"
 						spellcheck="false"
-						maxlength="400"
+						maxlength="1000"
 					/>
 				</label>
 				<label class="toggle">

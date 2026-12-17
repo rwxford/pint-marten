@@ -17,7 +17,15 @@ export const ORS_PROFILES: Record<TravelMode, string> = {
 /** Venues per travel-time matrix request (spec §4.3: "the top ~25 candidates"). */
 export const MATRIX_LIMIT = 25;
 
-export type OrsErrorKind = 'auth' | 'quota' | 'network' | 'service';
+/** How long one request may take before it's given up (spec §4.3). */
+export const ORS_TIMEOUT_MS = 20_000;
+
+/**
+ * `refused`: a 403 whose body doesn't say whether the key or the daily quota is the problem
+ * (HeiGIT answers 403 for both). `aborted`: a newer search replaced this one; callers drop it.
+ */
+export type OrsErrorKind =
+	'auth' | 'quota' | 'refused' | 'network' | 'timeout' | 'service' | 'aborted';
 
 export class OrsError extends Error {
 	constructor(
@@ -30,43 +38,89 @@ export class OrsError extends Error {
 
 const MESSAGES: Record<OrsErrorKind, string> = {
 	auth: 'openrouteservice didn’t accept your key. Check it in Settings.',
-	quota: 'You’ve reached openrouteservice’s request limit for now.',
+	quota: 'You’ve used up today’s openrouteservice quota. It renews daily; your key is fine.',
+	refused:
+		'openrouteservice refused the request: either the key is wrong or today’s quota is used up. Check Settings, or try again later.',
 	network: 'Couldn’t reach openrouteservice.',
-	service: 'openrouteservice couldn’t work out travel times here.'
+	timeout: 'openrouteservice took too long to answer.',
+	service: 'openrouteservice couldn’t work out travel times here.',
+	aborted: 'Replaced by a newer search.'
 };
 
+const QUOTA_WORDS = /quota|limit|exceed|too many/i;
+const KEY_WORDS = /disallow|invalid|unauthori[sz]|api ?key|token|not allowed|denied/i;
+
+/**
+ * HeiGIT answers 403 both for a bad key and for a used-up daily quota, so the body decides.
+ * Quota wording wins: telling someone to delete a working key is the worse mistake.
+ */
+export function classify403(body: string): OrsErrorKind {
+	if (QUOTA_WORDS.test(body)) return 'quota';
+	if (KEY_WORDS.test(body)) return 'auth';
+	return 'refused';
+}
+
+const fail = (kind: OrsErrorKind) => new OrsError(kind, MESSAGES[kind]);
+
 export type Fetch = typeof fetch;
+
+export interface RequestOptions {
+	fetchImpl?: Fetch;
+	/** Aborts the request when a newer search starts. */
+	signal?: AbortSignal;
+	timeoutMs?: number;
+}
 
 async function post(
 	path: string,
 	body: unknown,
 	key: string,
-	fetchImpl: Fetch,
-	accept: string
+	accept: string,
+	{ fetchImpl = fetch, signal, timeoutMs = ORS_TIMEOUT_MS }: RequestOptions
 ): Promise<unknown> {
-	let res: Response;
+	if (signal?.aborted) throw fail('aborted');
+	const controller = new AbortController();
+	let timedOut = false;
+	const timer = setTimeout(() => {
+		timedOut = true;
+		controller.abort();
+	}, timeoutMs);
+	const onAbort = () => controller.abort();
+	signal?.addEventListener('abort', onAbort);
+	const why = () => (timedOut ? 'timeout' : signal?.aborted ? 'aborted' : null);
 	try {
-		res = await fetchImpl(`${ORS_ORIGIN}${path}`, {
-			method: 'POST',
-			headers: {
-				Authorization: key,
-				'Content-Type': 'application/json',
-				Accept: accept
-			},
-			body: JSON.stringify(body),
-			credentials: 'omit',
-			referrerPolicy: 'no-referrer'
-		});
-	} catch {
-		throw new OrsError('network', MESSAGES.network);
-	}
-	if (res.status === 401 || res.status === 403) throw new OrsError('auth', MESSAGES.auth);
-	if (res.status === 429) throw new OrsError('quota', MESSAGES.quota);
-	if (!res.ok) throw new OrsError('service', MESSAGES.service);
-	try {
-		return await res.json();
-	} catch {
-		throw new OrsError('service', MESSAGES.service);
+		let res: Response;
+		try {
+			res = await fetchImpl(`${ORS_ORIGIN}${path}`, {
+				method: 'POST',
+				headers: {
+					Authorization: key,
+					'Content-Type': 'application/json',
+					Accept: accept
+				},
+				body: JSON.stringify(body),
+				credentials: 'omit',
+				referrerPolicy: 'no-referrer',
+				signal: controller.signal
+			});
+		} catch {
+			throw fail(why() ?? 'network');
+		}
+		if (res.status === 401) throw fail('auth');
+		if (res.status === 403) {
+			const text = await res.text().catch(() => '');
+			throw fail(classify403(text.slice(0, 2000)));
+		}
+		if (res.status === 429) throw fail('quota');
+		if (!res.ok) throw fail('service');
+		try {
+			return await res.json();
+		} catch {
+			throw fail(why() ?? 'service');
+		}
+	} finally {
+		clearTimeout(timer);
+		signal?.removeEventListener('abort', onAbort);
 	}
 }
 
@@ -83,14 +137,14 @@ export async function fetchIsochrone(
 	mode: TravelMode,
 	minutes: number,
 	key: string,
-	fetchImpl: Fetch = fetch
+	options: RequestOptions = {}
 ): Promise<AreaGeometry> {
 	const data = (await post(
 		`${ORS_BASE_PATH}/isochrones/${ORS_PROFILES[mode]}`,
 		{ locations: [[origin.lng, origin.lat]], range: [minutes * 60], range_type: 'time' },
 		key,
-		fetchImpl,
-		'application/geo+json, application/json'
+		'application/geo+json, application/json',
+		options
 	)) as { features?: { geometry?: { type?: string; coordinates?: unknown } }[] };
 	const g = data?.features?.[0]?.geometry;
 	if (g?.type === 'Polygon' && isRings(g.coordinates))
@@ -102,7 +156,7 @@ export async function fetchIsochrone(
 		g.coordinates.every(isRings)
 	)
 		return { type: 'MultiPolygon', coordinates: g.coordinates as number[][][][] };
-	throw new OrsError('service', MESSAGES.service);
+	throw fail('service');
 }
 
 /**
@@ -114,7 +168,7 @@ export async function fetchMatrix(
 	destinations: readonly LngLat[],
 	mode: TravelMode,
 	key: string,
-	fetchImpl: Fetch = fetch
+	options: RequestOptions = {}
 ): Promise<(number | null)[]> {
 	if (destinations.length === 0) return [];
 	if (destinations.length > MATRIX_LIMIT) throw new RangeError('Too many destinations');
@@ -127,11 +181,10 @@ export async function fetchMatrix(
 			metrics: ['duration']
 		},
 		key,
-		fetchImpl,
-		'application/json'
+		'application/json',
+		options
 	)) as { durations?: unknown };
 	const row = Array.isArray(data?.durations) ? data.durations[0] : null;
-	if (!Array.isArray(row) || row.length !== destinations.length)
-		throw new OrsError('service', MESSAGES.service);
+	if (!Array.isArray(row) || row.length !== destinations.length) throw fail('service');
 	return row.map((s) => (typeof s === 'number' && Number.isFinite(s) && s >= 0 ? s : null));
 }
