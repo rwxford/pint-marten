@@ -17,10 +17,10 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      max-parallel: 20
+      max-parallel: 8
       matrix:
         state: [
-            # Largest extracts first, so they start in the first batch of 20.
+            # Largest extracts first, so they start in the first batch.
             california,
             texas,
             florida,

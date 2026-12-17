@@ -15,13 +15,17 @@ start_used=$(used_gb)
 
 pbf="$WORK/region.osm.pbf"
 t0=$(date +%s)
-# Geofabrik transfers can stop part-way (curl exit 18); resume them rather than start over.
+# Geofabrik transfers can stop part-way (curl exit 18), and the server refuses connections
+# when too many arrive at once (curl exit 7). Resume rather than start over, backing off
+# 1, 2, 4 and 8 minutes between attempts.
 rm -f "$pbf"
+wait_s=60
 for attempt in 1 2 3 4 5; do
 	curl -sSfL --retry 3 -C - -o "$pbf" "$BASE/$r-latest.osm.pbf" && break
 	[ "$attempt" = 5 ] && { echo "download of $r failed after $attempt attempts" >&2; exit 1; }
-	echo "download of $r interrupted (attempt $attempt); resuming in 30 s" >&2
-	sleep 30
+	echo "download of $r failed (attempt $attempt); trying again in $wait_s s" >&2
+	sleep "$wait_s"
+	wait_s=$((wait_s * 2))
 done
 t1=$(date +%s)
 size=$(du -h "$pbf" | cut -f1)
