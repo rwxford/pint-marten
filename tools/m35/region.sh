@@ -15,7 +15,14 @@ start_used=$(used_gb)
 
 pbf="$WORK/region.osm.pbf"
 t0=$(date +%s)
-curl -sSfL --retry 3 -o "$pbf" "$BASE/$r-latest.osm.pbf"
+# Geofabrik transfers can stop part-way (curl exit 18); resume them rather than start over.
+rm -f "$pbf"
+for attempt in 1 2 3 4 5; do
+	curl -sSfL --retry 3 -C - -o "$pbf" "$BASE/$r-latest.osm.pbf" && break
+	[ "$attempt" = 5 ] && { echo "download of $r failed after $attempt attempts" >&2; exit 1; }
+	echo "download of $r interrupted (attempt $attempt); resuming in 30 s" >&2
+	sleep 30
+done
 t1=$(date +%s)
 size=$(du -h "$pbf" | cut -f1)
 osmium tags-filter -O -o "$WORK/f.osm.pbf" "$pbf" \
