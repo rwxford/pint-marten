@@ -13,7 +13,7 @@
 		MAP_STYLE_URL,
 		QUICK_FIX,
 		MIN_SEARCH_ZOOM,
-		OVERPASS_URL
+		OVERPASS_URLS
 	} from '#lib/map/config.ts';
 	import { formatDistance, locationErrorMessage } from '#lib/map/format.ts';
 	import { nearestToTap, TAP_RADIUS_PX } from '#lib/map/hit.ts';
@@ -30,7 +30,7 @@
 	} from '#lib/venues/custom.ts';
 	import type { CustomVenue } from '#lib/data/db.ts';
 	import { distanceMeters, visitedOsmIds, type KnownVenue } from '#lib/venues/match.ts';
-	import { fetchOverpass, OverpassError } from '#lib/venues/osm.ts';
+	import { fetchOverpassAny, OverpassError } from '#lib/venues/osm.ts';
 	import { VENUE_KIND_LABELS, type Bbox, type OsmVenue } from '#lib/venues/types.ts';
 	import {
 		DEFAULT_TRAVEL_PREFS,
@@ -351,7 +351,9 @@
 			const reach = await travelArea(db, query);
 			if (run !== travelRun) return;
 			status = 'Searching OpenStreetMap…';
-			const result = await loadVenues(db, reach.searchBbox, (b) => fetchOverpass(b, OVERPASS_URL));
+			const result = await loadVenues(db, reach.searchBbox, (b) =>
+				fetchOverpassAny(b, OVERPASS_URLS)
+			);
 			if (run !== travelRun) return;
 			osmVenues = result.venues;
 			osmVisited = visitedOsmIds(osmVenues, await latestKnown());
@@ -384,7 +386,7 @@
 			error =
 				e instanceof AreaTooLargeError || e instanceof OverpassError
 					? e.message
-					: 'Venue search failed. Check your connection and try again.';
+					: 'Venue search failed. Try again in a few minutes.';
 		} finally {
 			if (run === travelRun) busy = false;
 		}

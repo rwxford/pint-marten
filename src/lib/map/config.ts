@@ -7,9 +7,16 @@
 export const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
 export const TILE_ORIGIN = 'https://tiles.openfreemap.org';
 
-/** Public Overpass API instance for querying OpenStreetMap features. */
-export const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
-export const OVERPASS_ORIGIN = 'https://overpass-api.de';
+/**
+ * Public Overpass API instances for querying OpenStreetMap features, tried in order: the main
+ * instance has had long outages (resets, 502s, bans in Nov–Dec 2026), so a search falls back to
+ * independent mirrors running the same software. Each receives only the search's bounding box.
+ */
+export const OVERPASS_URLS = [
+	'https://overpass-api.de/api/interpreter',
+	'https://overpass.private.coffee/api/interpreter',
+	'https://overpass.kumi.systems/api/interpreter'
+] as const;
 
 /** Searching is disabled below this zoom so a single query can't cover a huge area. */
 export const MIN_SEARCH_ZOOM = 12;
