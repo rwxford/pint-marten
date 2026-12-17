@@ -1,5 +1,5 @@
 # M3.5 measurement (throwaway): remove before merging the M3.5 plan PR. Tries the build the
-# weekly Action will run: one job per Geofabrik region in parallel, then one merge job.
+# weekly Action will run: one job per US state (Geofabrik extract) in parallel, then one merge job.
 name: M3.5 measure
 
 on:
@@ -14,11 +14,65 @@ permissions:
 jobs:
   region:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     strategy:
       fail-fast: false
+      max-parallel: 20
       matrix:
-        region: [us-northeast, us-south, us-midwest, us-west, us-pacific]
+        state: [
+            # Largest extracts first, so they start in the first batch of 20.
+            california,
+            texas,
+            florida,
+            new-york,
+            pennsylvania,
+            alabama,
+            alaska,
+            arizona,
+            arkansas,
+            colorado,
+            connecticut,
+            delaware,
+            district-of-columbia,
+            georgia,
+            hawaii,
+            idaho,
+            illinois,
+            indiana,
+            iowa,
+            kansas,
+            kentucky,
+            louisiana,
+            maine,
+            maryland,
+            massachusetts,
+            michigan,
+            minnesota,
+            mississippi,
+            missouri,
+            montana,
+            nebraska,
+            nevada,
+            new-hampshire,
+            new-jersey,
+            new-mexico,
+            north-carolina,
+            north-dakota,
+            ohio,
+            oklahoma,
+            oregon,
+            rhode-island,
+            south-carolina,
+            south-dakota,
+            tennessee,
+            utah,
+            vermont,
+            virginia,
+            washington,
+            west-virginia,
+            wisconsin,
+            wyoming
+          ]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,10 +83,10 @@ jobs:
       - name: Install osmium
         run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
       - name: Build region
-        run: tools/m35/region.sh "${{ matrix.region }}" "$RUNNER_TEMP/tiles"
+        run: tools/m35/region.sh "us/${{ matrix.state }}" "$RUNNER_TEMP/tiles"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: tiles-${{ matrix.region }}
+          name: tiles-${{ matrix.state }}
           path: ${{ runner.temp }}/tiles
           retention-days: 3
 
