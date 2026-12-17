@@ -41,7 +41,9 @@
 	} from '#lib/travel/settings.ts';
 	import { estimateMinutes } from '#lib/travel/estimate.ts';
 	import { inArea } from '#lib/travel/geometry.ts';
+	import { OrsError } from '#lib/travel/ors.ts';
 	import { travelArea, travelTimes } from '#lib/travel/travel.ts';
+	import { mergeById } from '#lib/venues/merge.ts';
 	import {
 		MAX_MINUTES,
 		MIN_MINUTES,
@@ -106,19 +108,31 @@
 		minutes: number;
 		area: AreaGeometry | null;
 		times: Map<string, TravelTime>;
-		/** Venues the search looked at; others (added or panned to later) are estimated here. */
+		/**
+		 * Venues sent for routed times. Others (places you added, which stay on the device, and
+		 * venues panned to later) are estimated here.
+		 */
 		checked: Set<string>;
 		origin: { lng: number; lat: number };
 		notice: string | null;
+		/** The reachable area is bigger than one search covers, so some of it is left out. */
+		clipped: boolean;
 	} | null>(null);
 	// Bumped by every travel search, so a slower one that began earlier can't overwrite a newer one.
 	let travelRun = 0;
+	// Aborts the routing requests of a search a newer one has replaced.
+	let travelAbort: AbortController | null = null;
+	// The slider's value while it is being moved; the search runs once it settles.
+	let pendingMinutes = $state<number | null>(null);
+	let minutesTimer: ReturnType<typeof setTimeout> | undefined;
+	const SLIDER_SETTLE_MS = 400;
 	// The saved key and preferences; searches wait for them so a fast "Near me" uses them.
 	let settingsLoaded: Promise<unknown> = Promise.resolve();
 	/** What the reachable-area layer shows, for tests: 'routed', 'estimated' or none. */
 	let reachShown = $state<string | null>(null);
 
 	const minutes = $derived(prefs.minutes[prefs.mode]);
+	const shownMinutes = $derived(pendingMinutes ?? minutes);
 
 	const venues = $derived([...osmVenues, ...customs.map(asVenue)]);
 	const visited = $derived(
@@ -276,24 +290,35 @@
 		notice = `Marked ${place.name} as visited.`;
 	}
 
+	/**
+	 * Shows venues saved on the device for the current view. While travel results are shown it
+	 * only adds to them: the search loaded its whole reachable area, which can be far bigger than
+	 * the viewport, and a pan or a tap on a list item must not shrink that list. It never writes
+	 * while a search is running or after a newer one started.
+	 */
 	async function showCached() {
-		if (!view) return;
+		if (!view || busy) return;
+		const run = travelRun;
+		const bbox = view.bbox;
 		await knownLoaded;
 		const db = getDb();
 		const version = customsVersion;
-		const [osm, added] = await Promise.all([
-			cachedVenues(db, view.bbox),
-			customVenuesIn(db, view.bbox)
-		]);
-		osmVenues = osm;
-		if (version === customsVersion) customs = added;
-		osmVisited = visitedOsmIds(osm, await latestKnown());
+		const [osm, added] = await Promise.all([cachedVenues(db, bbox), customVenuesIn(db, bbox)]);
+		if (run !== travelRun || busy) return;
+		if (travel) {
+			osmVenues = mergeById(osmVenues, osm, (v) => v.osmId);
+			if (version === customsVersion) customs = mergeById(customs, added, (c) => c.id);
+		} else {
+			osmVenues = osm;
+			if (version === customsVersion) customs = added;
+		}
+		osmVisited = visitedOsmIds(osmVenues, await latestKnown());
 	}
 
-	/** "Search this area": from your location after "Near me", else from the map's center. */
+	/** "Search this area": always from the center of the map as it is now. */
 	async function search() {
 		if (!view || busy) return;
-		if (!origin?.you) origin = { lng: view.center[0], lat: view.center[1], you: false };
+		origin = { lng: view.center[0], lat: view.center[1], you: false };
 		await searchFrom(origin);
 	}
 
@@ -303,6 +328,11 @@
 	 */
 	async function searchFrom(from: { lng: number; lat: number }) {
 		const run = ++travelRun;
+		travelAbort?.abort();
+		const abort = (travelAbort = new AbortController());
+		// The old results belong to another origin, mode or limit: don't filter the new area
+		// against them while this search runs, or after it fails.
+		travel = null;
 		busy = true;
 		error = null;
 		status = 'Working out where you can get to…';
@@ -311,7 +341,13 @@
 			await Promise.all([knownLoaded, settingsLoaded]);
 			const { mode } = prefs;
 			const limit = minutes;
-			const query = { origin: from, mode, minutes: limit, key: routingKey };
+			const query = {
+				origin: from,
+				mode,
+				minutes: limit,
+				key: routingKey,
+				signal: abort.signal
+			};
 			const reach = await travelArea(db, query);
 			if (run !== travelRun) return;
 			status = 'Searching OpenStreetMap…';
@@ -324,10 +360,12 @@
 			if (version === customsVersion) customs = added;
 			const count = venues.length;
 			status = `${count} venue${count === 1 ? '' : 's'} in this area${result.fetched ? '' : ' (saved on this device)'}`;
+			// Places you added stay on the device (§4.3): they get local estimates, not routing.
+			const routable = osmVenues;
 			const timed = await travelTimes(db, {
 				...query,
 				area: reach.area,
-				destinations: venues.map((v) => ({ id: v.osmId, lat: v.lat, lng: v.lng }))
+				destinations: routable.map((v) => ({ id: v.osmId, lat: v.lat, lng: v.lng }))
 			});
 			if (run !== travelRun) return;
 			travel = {
@@ -335,12 +373,13 @@
 				minutes: limit,
 				area: reach.area,
 				times: timed.times,
-				checked: new Set(venues.map((v) => v.osmId)),
+				checked: new Set(routable.map((v) => v.osmId)),
 				origin: { lng: from.lng, lat: from.lat },
-				notice: reach.notice ?? timed.notice
+				notice: reach.notice ?? timed.notice,
+				clipped: reach.clipped
 			};
 		} catch (e) {
-			if (run !== travelRun) return;
+			if (run !== travelRun || (e instanceof OrsError && e.kind === 'aborted')) return;
 			status = null;
 			error =
 				e instanceof AreaTooLargeError || e instanceof OverpassError
@@ -364,6 +403,19 @@
 	function setMinutes(value: number) {
 		if (value !== minutes)
 			changeTravel({ ...prefs, minutes: { ...prefs.minutes, [prefs.mode]: value } });
+	}
+
+	/**
+	 * Every slider step updates the label at once; the search waits until the slider has been
+	 * still for a moment, so arrow-keying from 15 to 45 costs one routing request, not seven.
+	 */
+	function slideMinutes(value: number) {
+		pendingMinutes = value;
+		clearTimeout(minutesTimer);
+		minutesTimer = setTimeout(() => {
+			pendingMinutes = null;
+			setMinutes(value);
+		}, SLIDER_SETTLE_MS);
 	}
 
 	function reachFeatures() {
@@ -658,6 +710,8 @@
 	});
 
 	onDestroy(() => {
+		clearTimeout(minutesTimer);
+		travelAbort?.abort();
 		mapReady = false;
 		map?.remove();
 	});
@@ -698,16 +752,17 @@
 				{/each}
 			</fieldset>
 			<label class="minutes">
-				<span>Within <strong>{minutes} min</strong></span>
+				<span>Within <strong>{shownMinutes} min</strong></span>
 				<input
 					type="range"
 					min={MIN_MINUTES}
 					max={MAX_MINUTES}
 					step={MINUTES_STEP}
-					value={minutes}
+					value={shownMinutes}
 					aria-label="Time limit in minutes"
-					aria-valuetext={`${minutes} minutes`}
-					onchange={(e) => setMinutes(Number((e.currentTarget as HTMLInputElement).value))}
+					aria-valuetext={`${shownMinutes} minutes`}
+					oninput={(e) => slideMinutes(Number((e.currentTarget as HTMLInputElement).value))}
+					onchange={(e) => slideMinutes(Number((e.currentTarget as HTMLInputElement).value))}
 				/>
 			</label>
 		</div>
@@ -813,7 +868,13 @@
 		{#if travel?.notice}
 			<p class="muted small">
 				{travel.notice}
-				{#if !routingKey}<a href={resolve('/settings')}>Add a key</a>{/if}
+				<a href={resolve('/settings')}>{routingKey ? 'Check Settings' : 'Add a key'}</a>
+			</p>
+		{/if}
+		{#if travel?.clipped}
+			<p class="muted small">
+				The reachable area is bigger than one search covers (about 20 km across), so venues beyond
+				that aren’t listed.
 			</p>
 		{/if}
 

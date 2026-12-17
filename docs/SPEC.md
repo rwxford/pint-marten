@@ -219,9 +219,13 @@ with the hybrid noted in style); everything else → beer. The user can correct 
 
 - **Key (BYOK, bring your own key):** pasted on the Settings page and stored only in this
   device's IndexedDB (`settings` table). "Delete all data" keeps it; cached routes are deleted.
+  Settings shows only its last 8 characters (HeiGIT keys all start alike).
 - **Controls:** Walk ⇄ Drive and a 5–60 minute slider (step 5) above the venue list, with a
   separate limit per mode (defaults 15 and 20). Both are saved on the device. Changing either
-  re-runs the search from the same origin.
+  re-runs the search from the same origin. The slider's label follows every step; the search
+  waits until it has been still for 0.4 s, so sweeping it costs one routing request.
+- **Origins:** "Near me" searches from your location; "Search this area" always searches from
+  the map's center as it is now, even after "Near me".
 - **Host:** openrouteservice is served by HeiGIT at `https://api.heigit.org/openrouteservice/v2/…`
   (CORS open to browsers; key in the `Authorization` header). The old `api.openrouteservice.org`
   was deprecated on 2026-04-28 and answers **410 Gone** since 2026-11-24. Keys come from
@@ -233,14 +237,28 @@ with the hybrid noted in style); everything else → beer. The user can correct 
   estimate marked "≈".
 - **Without a key, or when routing fails:** minutes are estimated from straight-line distance
   (walk 4.8 km/h × 1.25 detour; drive 35 km/h × 1.35 detour + 2 min), marked "≈", with a note
-  linking to Settings. A refused key, a quota limit or a network error each get their own message.
+  linking to Settings. HeiGIT answers **403** both for a bad key and for a used-up daily quota,
+  so the response body decides: quota wording ("quota", "limit", "exceeded") says the key is
+  fine; key wording ("disallowed", "invalid") says to check it; anything else names both
+  possibilities. 401 is a bad key, 429 a rate limit. A network error or a request that takes
+  over 20 s gets its own message.
+- **Superseded searches:** a new search (another origin, mode or limit) aborts the previous
+  one's routing requests and clears its results at once, so a new area is never filtered
+  against the old area's polygon, during the search or after it fails.
 - **Search area:** the isochrone's bounds, clipped to 0.2° around the origin so one search never
-  exceeds the 25-cell venue-cache limit (about 20 × 20 km). Very long drives are cut off there.
+  exceeds the 25-cell venue-cache limit (about 20 × 20 km). Very long drives are cut off there,
+  and the map panel says so.
 - **Privacy:** the origin is rounded to 3 decimals (about 110 m) before it is sent or used as a
-  cache key; requests send no cookies or referrer. Isochrones and matrix results are cached for
-  24 hours per rounded origin and mode (and minutes, for isochrones).
-- Venues the search didn't cover (a place added afterwards, or one panned to) get a local
-  estimate and are listed only if inside the routed area or the estimated reach.
+  cache key, and the nearest 25 venues for the matrix are chosen by distance from that rounded
+  point, so the choice can't reveal more. Requests send no cookies or referrer. Isochrones are
+  cached for 24 hours per rounded origin, mode and minutes; each matrix time expires 24 hours
+  after it was fetched, however often the record is updated.
+- **Places you added** (`customVenues`) stay on the device: they are never sent to
+  openrouteservice. They get local estimates and are listed when inside the routed area or the
+  estimated reach.
+- Venues the search didn't cover (one panned to later) get the same local estimate. While
+  travel results are shown, panning or selecting a venue only adds venues to the list; it never
+  shrinks the reachable list to the viewport.
 - The map isn't re-zoomed to the area after a search, so it stays where you were looking.
 
 ### 4.4 "New to me" ranking

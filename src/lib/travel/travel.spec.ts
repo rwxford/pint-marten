@@ -5,7 +5,15 @@ import { deleteAllData } from '../data/stats';
 import { countCells, MAX_CELLS_PER_SEARCH } from '../venues/grid';
 import { estimateMinutes, estimateReachMeters } from './estimate';
 import { areaBbox, clipToSearchLimit, inArea, roundForRouting } from './geometry';
-import { fetchIsochrone, fetchMatrix, MATRIX_LIMIT, ORS_ORIGIN, OrsError } from './ors';
+import {
+	classify403,
+	fetchIsochrone,
+	fetchMatrix,
+	MATRIX_LIMIT,
+	ORS_ORIGIN,
+	ORS_TIMEOUT_MS,
+	OrsError
+} from './ors';
 import {
 	clampMinutes,
 	getRoutingKey,
@@ -115,7 +123,9 @@ describe('openrouteservice client', () => {
 		const fetchImpl = vi.fn(async () =>
 			jsonResponse({ type: 'FeatureCollection', features: [{ geometry: square }] })
 		);
-		const area = await fetchIsochrone({ lat: 35.78, lng: -78.638 }, 'walk', 15, KEY, fetchImpl);
+		const area = await fetchIsochrone({ lat: 35.78, lng: -78.638 }, 'walk', 15, KEY, {
+			fetchImpl
+		});
 		expect(area).toEqual(square);
 		const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
 		expect(url).toBe('https://api.heigit.org/openrouteservice/v2/isochrones/foot-walking');
@@ -138,7 +148,7 @@ describe('openrouteservice client', () => {
 			],
 			'drive',
 			KEY,
-			fetchImpl
+			{ fetchImpl }
 		);
 		expect(seconds).toEqual([120, null]);
 		const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
@@ -156,8 +166,11 @@ describe('openrouteservice client', () => {
 	});
 
 	it('maps failures to kinds the app can explain', async () => {
-		const run = (f: typeof fetch) => fetchIsochrone(origin, 'walk', 15, KEY, f);
-		await expect(run(async () => jsonResponse({}, 403))).rejects.toMatchObject({ kind: 'auth' });
+		const run = (f: typeof fetch) => fetchIsochrone(origin, 'walk', 15, KEY, { fetchImpl: f });
+		await expect(run(async () => jsonResponse({}, 401))).rejects.toMatchObject({ kind: 'auth' });
+		await expect(run(async () => jsonResponse({}, 403))).rejects.toMatchObject({
+			kind: 'refused'
+		});
 		await expect(run(async () => jsonResponse({}, 429))).rejects.toMatchObject({ kind: 'quota' });
 		await expect(run(async () => jsonResponse({}, 500))).rejects.toMatchObject({ kind: 'service' });
 		await expect(run(async () => jsonResponse({ features: [] }))).rejects.toBeInstanceOf(OrsError);
@@ -166,6 +179,87 @@ describe('openrouteservice client', () => {
 				throw new TypeError('offline');
 			})
 		).rejects.toMatchObject({ kind: 'network' });
+	});
+});
+
+describe('403 responses (HeiGIT uses 403 for a bad key and for a used-up quota)', () => {
+	const run = (body: unknown) =>
+		fetchIsochrone(origin, 'walk', 15, KEY, { fetchImpl: async () => jsonResponse(body, 403) });
+
+	it('blames the key only when the body says so', async () => {
+		await expect(run({ error: 'Access to this API has been disallowed' })).rejects.toMatchObject({
+			kind: 'auth',
+			message: expect.stringMatching(/Check it in Settings/)
+		});
+	});
+
+	it('reports a used-up quota without blaming the key', async () => {
+		for (const error of [
+			'Quota exceeded',
+			'Daily limit reached',
+			{ message: 'Rate limit exceeded' }
+		])
+			await expect(run({ error })).rejects.toMatchObject({
+				kind: 'quota',
+				message: expect.stringMatching(/your key is fine/)
+			});
+	});
+
+	it('stays neutral when the body says neither', async () => {
+		await expect(run('')).rejects.toMatchObject({ kind: 'refused' });
+		expect(classify403('<html>Forbidden</html>')).toBe('refused');
+		// Quota wording wins over key wording: deleting a working key is the worse mistake.
+		expect(classify403('API key over quota')).toBe('quota');
+	});
+});
+
+describe('cancelling and timing out', () => {
+	/** A fetch that only settles when its signal aborts. */
+	const hanging: typeof fetch = (_url, init) =>
+		new Promise((_resolve, reject) => {
+			init?.signal?.addEventListener('abort', () =>
+				reject(new DOMException('aborted', 'AbortError'))
+			);
+		});
+
+	it('reports a request superseded by a newer search as aborted', async () => {
+		const controller = new AbortController();
+		const p = fetchIsochrone(origin, 'walk', 15, KEY, {
+			fetchImpl: hanging,
+			signal: controller.signal
+		});
+		controller.abort();
+		await expect(p).rejects.toMatchObject({ kind: 'aborted' });
+		// Already aborted: no request at all.
+		const fetchImpl = vi.fn(hanging);
+		await expect(
+			fetchMatrix(origin, [origin], 'walk', KEY, { fetchImpl, signal: controller.signal })
+		).rejects.toMatchObject({ kind: 'aborted' });
+		expect(fetchImpl).not.toHaveBeenCalled();
+	});
+
+	it('gives up on a request that takes too long', async () => {
+		await expect(
+			fetchIsochrone(origin, 'walk', 15, KEY, { fetchImpl: hanging, timeoutMs: 20 })
+		).rejects.toMatchObject({ kind: 'timeout', message: expect.stringMatching(/too long/) });
+		expect(ORS_TIMEOUT_MS).toBeGreaterThanOrEqual(15_000);
+	});
+
+	it('passes an abort up instead of falling back to estimates', async () => {
+		const controller = new AbortController();
+		controller.abort();
+		const q = { origin, mode: 'walk' as const, minutes: 15, key: KEY, signal: controller.signal };
+		await expect(travelArea(db, { ...q, fetchImpl: hanging })).rejects.toMatchObject({
+			kind: 'aborted'
+		});
+		await expect(
+			travelTimes(db, {
+				...q,
+				fetchImpl: hanging,
+				area: square,
+				destinations: [{ id: 'node/1', lat: 35.7797, lng: -78.6381 }]
+			})
+		).rejects.toMatchObject({ kind: 'aborted' });
 	});
 });
 
@@ -188,6 +282,43 @@ describe('travelArea', () => {
 		await travelArea(db, { ...q, mode: 'drive' });
 		await travelArea(db, { ...q, now: 1_000 + ROUTE_CACHE_TTL_MS + 1 });
 		expect(fetchImpl).toHaveBeenCalledTimes(4);
+	});
+
+	it('says when the reachable area is bigger than one search covers', async () => {
+		const walk = await travelArea(db, { origin, mode: 'walk', minutes: 15, key: null });
+		expect(walk.clipped).toBe(false);
+		const longDrive = await travelArea(db, { origin, mode: 'drive', minutes: 60, key: null });
+		expect(longDrive.clipped).toBe(true);
+		expect(countCells(longDrive.searchBbox)).toBeLessThanOrEqual(MAX_CELLS_PER_SEARCH);
+
+		const huge: AreaGeometry = {
+			type: 'Polygon',
+			coordinates: [
+				[
+					[-79.2, 35.3],
+					[-78.1, 35.3],
+					[-78.1, 36.2],
+					[-79.2, 36.2],
+					[-79.2, 35.3]
+				]
+			]
+		};
+		const routed = await travelArea(db, {
+			origin,
+			mode: 'drive',
+			minutes: 60,
+			key: KEY,
+			fetchImpl: async () => jsonResponse({ features: [{ geometry: huge }] })
+		});
+		expect(routed).toMatchObject({ area: huge, clipped: true });
+		const small = await travelArea(db, {
+			origin,
+			mode: 'walk',
+			minutes: 15,
+			key: KEY,
+			fetchImpl: async () => jsonResponse({ features: [{ geometry: square }] })
+		});
+		expect(small.clipped).toBe(false);
 	});
 
 	it('falls back to estimates when routing fails', async () => {
@@ -258,6 +389,73 @@ describe('travelTimes', () => {
 		expect(values.filter((t) => t.estimated)).toHaveLength(5);
 	});
 
+	it('picks matrix venues by distance from the rounded origin, not the exact one', async () => {
+		// Exact origin rounds to (35.780, -78.638). A is nearer the exact point, B the rounded one.
+		const exact = { lat: 35.7796, lng: -78.6384 };
+		const a = { id: 'node/a', lat: 35.7792, lng: -78.6388 };
+		const b = { id: 'node/b', lat: 35.7806, lng: -78.6378 };
+		const fetchImpl = vi.fn(async () => jsonResponse({ durations: [[60, 120]] }));
+		await travelTimes(db, {
+			origin: exact,
+			mode: 'walk',
+			minutes: 15,
+			key: KEY,
+			area: square,
+			destinations: [a, b],
+			fetchImpl
+		});
+		const body = JSON.parse(
+			(fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body as string
+		);
+		expect(body.locations).toEqual([
+			[-78.638, 35.78],
+			[b.lng, b.lat],
+			[a.lng, a.lat]
+		]);
+	});
+
+	it('expires each cached matrix time on its own schedule', async () => {
+		const a = { id: 'node/a', lat: 35.7797, lng: -78.6381 };
+		const b = { id: 'node/b', lat: 35.783, lng: -78.635 };
+		const sent: number[][][] = [];
+		const fetchImpl = vi.fn(async (_url: unknown, init?: RequestInit) => {
+			const body = JSON.parse(init!.body as string);
+			sent.push(body.locations.slice(1));
+			return jsonResponse({ durations: [body.destinations.map(() => 300)] });
+		});
+		const hour = 60 * 60 * 1000;
+		const q = { origin, mode: 'walk' as const, minutes: 15, key: KEY, area: square, fetchImpl };
+		await travelTimes(db, { ...q, destinations: [a], now: 0 });
+		// 20 h later B is new: only B is fetched, and A's time is reused.
+		await travelTimes(db, { ...q, destinations: [a, b], now: 20 * hour });
+		// 25 h after A was fetched it has expired, though the record was rewritten at 20 h.
+		const late = await travelTimes(db, { ...q, destinations: [a, b], now: 25 * hour });
+		expect(sent).toEqual([[[a.lng, a.lat]], [[b.lng, b.lat]], [[a.lng, a.lat]]]);
+		expect(late.times.get('node/b')).toEqual({ minutes: 5, estimated: false });
+	});
+
+	it('treats matrix cache records from before per-venue expiry as expired', async () => {
+		const a = { id: 'node/a', lat: 35.7797, lng: -78.6381 };
+		await db.routeCache.put({
+			key: 'mtx|35.780,-78.638|walk',
+			fetchedAt: 0,
+			data: { 'node/a': 60 }
+		});
+		const fetchImpl = vi.fn(async () => jsonResponse({ durations: [[300]] }));
+		const { times } = await travelTimes(db, {
+			origin,
+			mode: 'walk',
+			minutes: 15,
+			key: KEY,
+			area: square,
+			destinations: [a],
+			fetchImpl,
+			now: 1000
+		});
+		expect(fetchImpl).toHaveBeenCalledTimes(1);
+		expect(times.get('node/a')).toEqual({ minutes: 5, estimated: false });
+	});
+
 	it('estimates without a key, keeping only venues within the limit', async () => {
 		const { times } = await travelTimes(db, {
 			origin,
@@ -282,7 +480,7 @@ describe('travelTimes', () => {
 			fetchImpl: async () => jsonResponse({}, 429)
 		});
 		expect(times.get('node/1')!.estimated).toBe(true);
-		expect(notice).toMatch(/request limit/);
+		expect(notice).toMatch(/quota/);
 	});
 });
 
@@ -304,6 +502,8 @@ describe('settings', () => {
 		// HeiGIT keys are long base64 strings.
 		const long = `ey${'A'.repeat(180)}NDYy${'B'.repeat(20)}0=`;
 		expect(normalizeRoutingKey(long)).toBe(long);
+		expect(normalizeRoutingKey('k'.repeat(1000))).toHaveLength(1000);
+		expect(normalizeRoutingKey('k'.repeat(1001))).toBeNull();
 		await setRoutingKey(db, KEY);
 		await db.routeCache.put({ key: 'x', fetchedAt: 1, data: {} });
 		await deleteAllData(db);
