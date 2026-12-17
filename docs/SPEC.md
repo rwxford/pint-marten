@@ -577,6 +577,7 @@ current limits). For a single user this is plenty. Results are cached by
 | M1 | Scaffold | SvelteKit + PWA installable, CSP in place, CI running lint/typecheck/tests. **Done.** |
 | M2 | Import | Untappd export + generic mapper import into Dexie; review queue; idempotent re-import. **Done.** XLSX deferred (see §4.1). |
 | M3 | Map & venues | MapLibre map, Overpass venue fetch + cache, visited/unvisited styling. **Done.** |
+| M3.5 | Pre-built venue data | Weekly static venue tiles from OSM extracts, Overpass only outside coverage. **Planned:** [`M3.5-PLAN.md`](M3.5-PLAN.md), awaiting approval. |
 | M4 | Travel time | ORS isochrone + matrix, walk/drive toggle, minutes slider, ranked list. **Done.** |
 | M5 | Novelty & NA | Scoring per §4.4, NA tri-state per §4.5 |
 | M6 | Sightings | Paste/type menu parser, freshness |
