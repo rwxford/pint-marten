@@ -1,19 +1,10 @@
+import { CELL_DEGREES, cellIndex as index } from './rules';
 import type { Bbox } from './types';
 
-/**
- * Venue searches are cached per grid cell (0.05° ≈ 5.5 km north–south), so panning around an
- * area already searched doesn't hit the network again.
- */
-export const CELL_DEGREES = 0.05;
+export { CELL_DEGREES, cellId } from './rules';
 
 /** Upper bound on cells per search, roughly 20 km × 20 km at mid latitudes. */
 export const MAX_CELLS_PER_SEARCH = 25;
-
-const index = (deg: number) => Math.floor(deg / CELL_DEGREES + 1e-9);
-
-export function cellId(lat: number, lng: number): string {
-	return `${index(lat)}:${index(lng)}`;
-}
 
 /** Number of cells covering the box, computed without building the list. */
 export function countCells(b: Bbox): number {
