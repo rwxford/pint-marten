@@ -33,7 +33,7 @@
 		"@sveltejs/kit": "^3.1.1",
 		"@sveltejs/vite-plugin-svelte": "^7.2.0",
 		"@types/node": "^22",
-		"@types/papaparse": "5.5.2",
+		"@types/papaparse": "5.5.3",
 		"eslint": "^10.14.0",
 		"eslint-config-prettier": "^10.1.8",
 		"eslint-plugin-svelte": "^3.24.0",
@@ -55,6 +55,6 @@
 	"dependencies": {
 		"dexie": "4.4.7",
 		"maplibre-gl": "6.16.0",
-		"papaparse": "5.7.0"
+		"papaparse": "5.7.2"
 	}
 }
